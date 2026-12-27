@@ -1,0 +1,94 @@
+// SPDX-License-Identifier: GPL-3.0-only
+package com.tvdrama.player.data.source.hongguo
+
+/**
+ * 国密 SM3 (GB/T 32905) 纯 Kotlin 实现。
+ * 对应 hongguo-open-player/src/server/native/sm3.js，Android BouncyCastle/Conscrypt
+ * 默认不包含 SM3，因此在应用内自带零依赖实现。
+ */
+object Sm3 {
+    fun digest(input: ByteArray): ByteArray {
+        val totalLen = ((input.size + 9 + 63) / 64) * 64
+        val data = ByteArray(totalLen)
+        System.arraycopy(input, 0, data, 0, input.size)
+        data[input.size] = 0x80.toByte()
+        val bitLen = input.size.toLong() * 8L
+        for (i in 0 until 8) {
+            data[totalLen - 8 + i] = ((bitLen ushr ((7 - i) * 8)) and 0xFFL).toByte()
+        }
+
+        val state = intArrayOf(
+            0x7380166f, 0x4914b2b9, 0x172442d7, 0xda8a0600.toInt(),
+            0xa96f30bc.toInt(), 0x163138aa, 0xe38dee4d.toInt(), 0xb0fb0e4e.toInt()
+        )
+        val words = IntArray(68)
+
+        fun rotl(x: Int, n: Int): Int {
+            val s = n and 31
+            return if (s == 0) x else (x shl s) or (x ushr (32 - s))
+        }
+
+        var offset = 0
+        while (offset < totalLen) {
+            for (i in 0 until 16) {
+                val p = offset + i * 4
+                words[i] = ((data[p].toInt() and 0xFF) shl 24) or
+                    ((data[p + 1].toInt() and 0xFF) shl 16) or
+                    ((data[p + 2].toInt() and 0xFF) shl 8) or
+                    (data[p + 3].toInt() and 0xFF)
+            }
+            for (i in 16 until 68) {
+                val x = words[i - 16] xor words[i - 9] xor rotl(words[i - 3], 15)
+                words[i] = x xor rotl(x, 15) xor rotl(x, 23) xor rotl(words[i - 13], 7) xor words[i - 6]
+            }
+
+            var a = state[0]
+            var b = state[1]
+            var c = state[2]
+            var d = state[3]
+            var e = state[4]
+            var f = state[5]
+            var g = state[6]
+            var h = state[7]
+
+            for (i in 0 until 64) {
+                val a12 = rotl(a, 12)
+                val tConst = if (i < 16) 0x79cc4519 else 0x7a879d8a
+                val s1 = rotl(a12 + e + rotl(tConst, i), 7)
+                val s2 = s1 xor a12
+                val ff = if (i < 16) (a xor b xor c) else ((a and b) or (a and c) or (b and c))
+                val gg = if (i < 16) (e xor f xor g) else ((e and f) or (e.inv() and g))
+                val t1 = ff + d + s2 + (words[i] xor words[i + 4])
+                val t2 = gg + h + s1 + words[i]
+                d = c
+                c = rotl(b, 9)
+                b = a
+                a = t1
+                h = g
+                g = rotl(f, 19)
+                f = e
+                e = t2 xor rotl(t2, 9) xor rotl(t2, 17)
+            }
+
+            state[0] = state[0] xor a
+            state[1] = state[1] xor b
+            state[2] = state[2] xor c
+            state[3] = state[3] xor d
+            state[4] = state[4] xor e
+            state[5] = state[5] xor f
+            state[6] = state[6] xor g
+            state[7] = state[7] xor h
+            offset += 64
+        }
+
+        val out = ByteArray(32)
+        for (i in 0 until 8) {
+            val v = state[i]
+            out[i * 4] = ((v ushr 24) and 0xFF).toByte()
+            out[i * 4 + 1] = ((v ushr 16) and 0xFF).toByte()
+            out[i * 4 + 2] = ((v ushr 8) and 0xFF).toByte()
+            out[i * 4 + 3] = (v and 0xFF).toByte()
+        }
+        return out
+    }
+}

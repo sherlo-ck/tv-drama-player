@@ -1,0 +1,36 @@
+{
+  "categories": [
+    { "id": "hot", "name": "热播短剧" },
+    { "id": "comedy", "name": "轻松下饭" }
+  ],
+  "series": [
+    {
+      "id": "custom_01",
+      "title": "自建剧集示例",
+      "coverUrl": "https://images.unsplash.com/photo-1518676590629-3dcbd9c5a5c9?w=540&q=80",
+      "categoryId": "hot",
+      "categoryName": "热播短剧",
+      "totalEpisodes": 2,
+      "description": "演示如何通过静态 JSON 文件接入自有或局域网 NAS 短剧片源。",
+      "score": "9.5",
+      "tags": ["自建源", "HLS"],
+      "isPortrait": true,
+      "episodes": [
+        {
+          "index": 1,
+          "title": "第1集",
+          "playUrl": "http://192.168.1.10:8080/dramas/demo/01.mp4",
+          "backupUrls": ["http://192.168.1.10:8080/dramas/demo/01.m3u8"],
+          "durationSec": 120
+        },
+        {
+          "index": 2,
+          "title": "第2集",
+          "playUrl": "http://192.168.1.10:8080/dramas/demo/02.mp4",
+          "backupUrls": [],
+          "durationSec": 115
+        }
+      ]
+    }
+  ]
+}

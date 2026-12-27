@@ -1,0 +1,573 @@
+package com.tvdrama.player.ui.player
+
+import android.view.ViewGroup
+import android.widget.FrameLayout
+import androidx.activity.compose.BackHandler
+import androidx.annotation.OptIn
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.background
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.PlaybackParameters
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.PlayerView
+import coil.compose.AsyncImage
+import com.tvdrama.player.data.model.AspectMode
+import com.tvdrama.player.data.model.DramaDetail
+import com.tvdrama.player.data.source.DramaRepository
+import com.tvdrama.player.ui.components.TvPillButton
+import com.tvdrama.player.ui.theme.TvColors
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import okhttp3.OkHttpClient
+import java.util.concurrent.TimeUnit
+
+@OptIn(UnstableApi::class)
+@Composable
+fun TvPlayerScreen(
+    detail: DramaDetail,
+    initialEpisodeIndex: Int,
+    initialPositionMs: Long,
+    repository: DramaRepository,
+    onExit: () -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val playerFocusRequester = remember { FocusRequester() }
+
+    val episodes = detail.episodes
+    var currentEpIndex by remember {
+        mutableIntStateOf(
+            episodes.indexOfFirst { it.index == initialEpisodeIndex }.coerceAtLeast(0)
+        )
+    }
+    var lineIndex by remember { mutableIntStateOf(0) }
+    var speed by remember { mutableFloatStateOf(repository.prefs.playbackSpeed) }
+    var aspectMode by remember { mutableStateOf(repository.prefs.aspectMode) }
+    var autoNext by remember { mutableStateOf(repository.prefs.autoNextEpisode) }
+
+    var showControls by remember { mutableStateOf(true) }
+    var showEpisodeDrawer by remember { mutableStateOf(false) }
+    var isBuffering by remember { mutableStateOf(true) }
+    var isPlaying by remember { mutableStateOf(true) }
+    var positionMs by remember { mutableLongStateOf(initialPositionMs) }
+    var durationMs by remember { mutableLongStateOf(0L) }
+    var toastText by remember { mutableStateOf<String?>(null) }
+
+    val currentEpisode = episodes.getOrNull(currentEpIndex)
+
+    val exoPlayer = remember {
+        val playerClient = OkHttpClient.Builder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(45, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
+            .build()
+        val httpFactory = OkHttpDataSource.Factory(playerClient)
+        val dataSourceFactory = DefaultDataSource.Factory(context, httpFactory)
+        ExoPlayer.Builder(context)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
+            .build()
+            .apply {
+                playWhenReady = true
+                playbackParameters = PlaybackParameters(speed)
+            }
+    }
+
+    fun persistProgress() {
+        val ep = episodes.getOrNull(currentEpIndex) ?: return
+        val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+        val dur = exoPlayer.duration.coerceAtLeast(0L)
+        scope.launch {
+            repository.saveProgress(detail.series, ep.index, pos, dur)
+        }
+    }
+
+    fun showToast(msg: String) {
+        toastText = msg
+    }
+
+    fun loadCurrentEpisode(seekMs: Long = 0L, targetLine: Int = 0) {
+        val ep = episodes.getOrNull(currentEpIndex) ?: return
+        val allUrls = listOf(ep.playUrl) + ep.backupUrls
+        val url = allUrls.getOrNull(targetLine) ?: ep.playUrl
+        lineIndex = targetLine
+        isBuffering = true
+        exoPlayer.setMediaItem(MediaItem.fromUri(url), seekMs)
+        exoPlayer.playbackParameters = PlaybackParameters(speed)
+        exoPlayer.prepare()
+        exoPlayer.playWhenReady = true
+    }
+
+    // 初始化首集播放
+    LaunchedEffect(Unit) {
+        loadCurrentEpisode(seekMs = initialPositionMs, targetLine = 0)
+        runCatching { playerFocusRequester.requestFocus() }
+    }
+
+    // 监听播放器状态、结束自动连播、异常线路容错
+    DisposableEffect(exoPlayer) {
+        val listener = object : Player.Listener {
+            override fun onPlaybackStateChanged(state: Int) {
+                isBuffering = state == Player.STATE_BUFFERING
+                if (state == Player.STATE_READY) {
+                    durationMs = exoPlayer.duration.coerceAtLeast(0L)
+                }
+                if (state == Player.STATE_ENDED) {
+                    persistProgress()
+                    if (autoNext && currentEpIndex + 1 < episodes.size) {
+                        currentEpIndex += 1
+                        showToast("自动连播 第${episodes[currentEpIndex].index}集")
+                        loadCurrentEpisode(seekMs = 0L, targetLine = 0)
+                    } else {
+                        showControls = true
+                        showToast("已播放至最后一集")
+                    }
+                }
+            }
+
+            override fun onIsPlayingChanged(playing: Boolean) {
+                isPlaying = playing
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                val ep = episodes.getOrNull(currentEpIndex)
+                val allUrls = if (ep != null) listOf(ep.playUrl) + ep.backupUrls else emptyList()
+                if (lineIndex + 1 < allUrls.size) {
+                    val nextLine = lineIndex + 1
+                    showToast("主线路加载失败，已自动切换线路 ${nextLine + 1}")
+                    loadCurrentEpisode(seekMs = exoPlayer.currentPosition.coerceAtLeast(0L), targetLine = nextLine)
+                } else {
+                    isBuffering = false
+                    showControls = true
+                    showToast("播放失败：${error.errorCodeName}，请按确认键重试或切换选集")
+                }
+            }
+        }
+        exoPlayer.addListener(listener)
+        onDispose {
+            persistProgress()
+            exoPlayer.removeListener(listener)
+            exoPlayer.release()
+        }
+    }
+
+    // 定时同步进度条与 SQLite 断点
+    LaunchedEffect(exoPlayer) {
+        var tick = 0
+        while (true) {
+            delay(500)
+            positionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+            durationMs = exoPlayer.duration.coerceAtLeast(0L)
+            tick++
+            if (tick % 6 == 0 && exoPlayer.isPlaying) {
+                persistProgress()
+            }
+        }
+    }
+
+    // 控制浮层自动隐藏
+    LaunchedEffect(showControls, showEpisodeDrawer, isPlaying) {
+        if (showControls && !showEpisodeDrawer && isPlaying) {
+            delay(4500)
+            showControls = false
+        }
+    }
+
+    // Toast 自动消失
+    LaunchedEffect(toastText) {
+        if (toastText != null) {
+            delay(2600)
+            toastText = null
+        }
+    }
+
+    BackHandler {
+        when {
+            showEpisodeDrawer -> {
+                showEpisodeDrawer = false
+                runCatching { playerFocusRequester.requestFocus() }
+            }
+            showControls -> {
+                showControls = false
+                runCatching { playerFocusRequester.requestFocus() }
+            }
+            else -> {
+                persistProgress()
+                onExit()
+            }
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+            .focusRequester(playerFocusRequester)
+            .onPreviewKeyEvent { ev ->
+                if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                if (showEpisodeDrawer || showControls) {
+                    if (ev.key == Key.Menu) {
+                        showEpisodeDrawer = !showEpisodeDrawer
+                        return@onPreviewKeyEvent true
+                    }
+                    return@onPreviewKeyEvent false
+                }
+                when (ev.key) {
+                    Key.DirectionCenter, Key.Enter, Key.NumPadEnter, Key.MediaPlayPause -> {
+                        if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
+                        showControls = true
+                        true
+                    }
+                    Key.DirectionRight -> {
+                        val target = (exoPlayer.currentPosition + 10_000L).coerceAtMost(exoPlayer.duration.coerceAtLeast(0L))
+                        exoPlayer.seekTo(target)
+                        showToast("快进 +10s（${formatTime(target)}）")
+                        true
+                    }
+                    Key.DirectionLeft -> {
+                        val target = (exoPlayer.currentPosition - 10_000L).coerceAtLeast(0L)
+                        exoPlayer.seekTo(target)
+                        showToast("快退 -10s（${formatTime(target)}）")
+                        true
+                    }
+                    Key.DirectionDown -> {
+                        showControls = true
+                        true
+                    }
+                    Key.DirectionUp, Key.Menu -> {
+                        showEpisodeDrawer = true
+                        true
+                    }
+                    else -> false
+                }
+            }
+            .focusable()
+    ) {
+        // 竖屏短剧大屏氛围背景（仅在 FIT_BLUR 模式下显示柔和暗化背景）
+        if (aspectMode == AspectMode.FIT_BLUR && detail.series.coverUrl.isNotBlank()) {
+            AsyncImage(
+                model = detail.series.coverUrl,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .alpha(0.22f)
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0x99000000))
+            )
+        }
+
+        // Media3 ExoPlayer 画面视图
+        AndroidView(
+            factory = { ctx ->
+                PlayerView(ctx).apply {
+                    useController = false
+                    player = exoPlayer
+                    layoutParams = FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT
+                    )
+                    setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)
+                }
+            },
+            update = { view ->
+                view.resizeMode = when (aspectMode) {
+                    AspectMode.FIT_BLUR, AspectMode.FIT_CENTER -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+                    AspectMode.FILL_CROP -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                }
+            },
+            modifier = Modifier.fillMaxSize()
+        )
+
+        // 加载缓冲圈
+        if (isBuffering) {
+            CircularProgressIndicator(
+                color = TvColors.Accent,
+                modifier = Modifier.align(Alignment.Center)
+            )
+        }
+
+        // 轻量提示条
+        AnimatedVisibility(
+            visible = toastText != null,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = 28.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(Color(0xCC111622))
+                    .padding(horizontal = 20.dp, vertical = 8.dp)
+            ) {
+                Text(text = toastText.orEmpty(), color = Color.White, fontSize = 15.sp)
+            }
+        }
+
+        // 顶部与底部控制栏
+        AnimatedVisibility(
+            visible = showControls && !showEpisodeDrawer,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            Box(modifier = Modifier.fillMaxSize()) {
+                // 顶部标题条
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .align(Alignment.TopCenter)
+                        .background(Brush.verticalGradient(listOf(Color(0xDD000000), Color.Transparent)))
+                        .padding(horizontal = 36.dp, vertical = 22.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column {
+                        Text(
+                            text = "${detail.series.title}  ·  ${currentEpisode?.title ?: ""}",
+                            color = Color.White,
+                            fontSize = 22.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "按【上/菜单】选集 · 【左/右】快进快退 · 【确定】暂停/播放 · 【返回】收起或退出",
+                            color = TvColors.TextSecondary,
+                            fontSize = 13.sp
+                        )
+                    }
+                    Text(
+                        text = "${speed}x  |  ${aspectMode.label}",
+                        color = TvColors.Accent,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+
+                // 底部进度与快捷控制按钮
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .align(Alignment.BottomCenter)
+                        .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xEE000000))))
+                        .padding(horizontal = 36.dp, vertical = 24.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(formatTime(positionMs), color = Color.White, fontSize = 14.sp)
+                        Text(formatTime(durationMs), color = TvColors.TextSecondary, fontSize = 14.sp)
+                    }
+                    LinearProgressIndicator(
+                        progress = {
+                            if (durationMs > 0L) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .clip(RoundedCornerShape(3.dp)),
+                        color = TvColors.Accent,
+                        trackColor = TvColors.BorderIdle
+                    )
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        TvPillButton(
+                            label = if (isPlaying) "暂停" else "播放",
+                            accent = true,
+                            onClick = { if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play() }
+                        )
+                        TvPillButton(
+                            label = "上一集",
+                            onClick = {
+                                if (currentEpIndex > 0) {
+                                    persistProgress()
+                                    currentEpIndex -= 1
+                                    loadCurrentEpisode(0L, 0)
+                                } else showToast("已经是第 1 集")
+                            }
+                        )
+                        TvPillButton(
+                            label = "下一集",
+                            onClick = {
+                                if (currentEpIndex + 1 < episodes.size) {
+                                    persistProgress()
+                                    currentEpIndex += 1
+                                    loadCurrentEpisode(0L, 0)
+                                } else showToast("已经是最后一集")
+                            }
+                        )
+                        TvPillButton(
+                            label = "选集 (${currentEpIndex + 1}/${episodes.size})",
+                            onClick = { showEpisodeDrawer = true }
+                        )
+                        TvPillButton(
+                            label = "倍速 ${speed}x",
+                            onClick = {
+                                val speeds = listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
+                                val next = speeds[(speeds.indexOf(speed) + 1) % speeds.size]
+                                speed = next
+                                repository.prefs.playbackSpeed = next
+                                exoPlayer.playbackParameters = PlaybackParameters(next)
+                                showToast("已切换播放速度：${next}x")
+                            }
+                        )
+                        TvPillButton(
+                            label = aspectMode.label,
+                            onClick = {
+                                val modes = AspectMode.entries
+                                val next = modes[(modes.indexOf(aspectMode) + 1) % modes.size]
+                                aspectMode = next
+                                repository.prefs.aspectMode = next
+                                showToast("画面模式：${next.label}")
+                            }
+                        )
+                        TvPillButton(
+                            label = "退出播放",
+                            onClick = {
+                                persistProgress()
+                                onExit()
+                            }
+                        )
+                    }
+                }
+            }
+        }
+
+        // 右侧全集选集抽屉
+        AnimatedVisibility(
+            visible = showEpisodeDrawer,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .fillMaxHeight()
+                .width(420.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0xEE111622))
+                    .padding(24.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "全集选集（共 ${episodes.size} 集）",
+                        color = Color.White,
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    TvPillButton(
+                        label = "关闭",
+                        onClick = {
+                            showEpisodeDrawer = false
+                            runCatching { playerFocusRequester.requestFocus() }
+                        }
+                    )
+                }
+                Spacer(modifier = Modifier.height(16.dp))
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(3),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    contentPadding = PaddingValues(bottom = 24.dp),
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    items(episodes, key = { it.index }) { ep ->
+                        val isCurrent = episodes.getOrNull(currentEpIndex)?.index == ep.index
+                        TvPillButton(
+                            label = "第${ep.index}集",
+                            selected = isCurrent,
+                            accent = isCurrent,
+                            onClick = {
+                                persistProgress()
+                                val targetIdx = episodes.indexOfFirst { it.index == ep.index }
+                                if (targetIdx >= 0) {
+                                    currentEpIndex = targetIdx
+                                    loadCurrentEpisode(0L, 0)
+                                    showEpisodeDrawer = false
+                                    showControls = false
+                                    runCatching { playerFocusRequester.requestFocus() }
+                                }
+                            }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun formatTime(ms: Long): String {
+    val totalSec = (ms / 1000L).coerceAtLeast(0L)
+    val min = totalSec / 60L
+    val sec = totalSec % 60L
+    return "%02d:%02d".format(min, sec)
+}

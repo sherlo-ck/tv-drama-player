@@ -1,0 +1,5 @@
+-keep class com.tvdrama.player.data.model.** { *; }
+-keep class com.tvdrama.player.data.source.JsonApiDramaSource$** { *; }
+-keep class com.tvdrama.player.data.source.hongguo.** { *; }
+-dontwarn okhttp3.**
+-dontwarn okio.**
