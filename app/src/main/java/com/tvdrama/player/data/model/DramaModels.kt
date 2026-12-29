@@ -32,6 +32,12 @@ data class DramaDetail(
     val episodes: List<DramaEpisode>
 )
 
+data class DramaSeason(
+    val series: DramaSeries,
+    val seasonIndex: Int,
+    val label: String
+)
+
 enum class SourceType {
     DEMO,
     JSON_API,

@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -55,15 +56,20 @@ fun MainTvShell(repository: DramaRepository) {
 
     when (val current = route) {
         is TvRoute.Player -> {
-            TvPlayerScreen(
-                detail = current.detail,
-                initialEpisodeIndex = current.episodeIndex,
-                initialPositionMs = current.positionMs,
-                repository = repository,
-                onExit = {
-                    route = TvRoute.Detail(current.detail.series)
-                }
-            )
+            key(current.detail.series.id) {
+                TvPlayerScreen(
+                    detail = current.detail,
+                    initialEpisodeIndex = current.episodeIndex,
+                    initialPositionMs = current.positionMs,
+                    repository = repository,
+                    onSwitchSeason = { nextDetail ->
+                        route = TvRoute.Player(nextDetail, 1, 0L)
+                    },
+                    onExit = {
+                        route = TvRoute.Detail(current.detail.series)
+                    }
+                )
+            }
             return
         }
 
@@ -73,6 +79,9 @@ fun MainTvShell(repository: DramaRepository) {
                 series = current.series,
                 repository = repository,
                 onBack = { route = TvRoute.Shell },
+                onSelectSeries = { targetSeries ->
+                    route = TvRoute.Detail(targetSeries)
+                },
                 onPlay = { detail, epIdx, posMs ->
                     route = TvRoute.Player(detail, epIdx, posMs)
                 }

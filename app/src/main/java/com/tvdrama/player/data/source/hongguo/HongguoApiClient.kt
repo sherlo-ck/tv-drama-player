@@ -18,6 +18,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import java.net.URI
 import java.net.URLEncoder
 import java.text.Normalizer
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import javax.crypto.Cipher
@@ -64,6 +65,14 @@ class HongguoApiClient(
         val episodes: List<EpisodeItem>
     )
 
+    data class SeasonCard(
+        val seriesId: String,
+        val title: String,
+        val cover: String,
+        val episodeCount: Int,
+        val seasonIndex: Int
+    )
+
     data class PlayVariant(
         val url: String,
         val contentKey: ByteArray?,
@@ -108,6 +117,7 @@ class HongguoApiClient(
     // 详情与播放条目短期缓存
     private data class CachedEntry<T>(val value: T, val expiresAt: Long)
     private val detailCache = ConcurrentHashMap<String, CachedEntry<SeriesDetailData>>()
+    private val seasonsCache = ConcurrentHashMap<String, CachedEntry<List<SeasonCard>>>()
     private val videoModelCache = ConcurrentHashMap<String, CachedEntry<JsonObject>>()
     private val preferredTabByDevice = ConcurrentHashMap<String, String>()
     private val cooldownByDevice = ConcurrentHashMap<String, Long>()
@@ -824,6 +834,103 @@ class HongguoApiClient(
         )
     }
 
+    /**
+     * 查询红果官方“同 IP 系列剧（多季）”列表。
+     * 接口为 GET /reading/bookapi/plan/v1/ (from=single_col_same_ip_series, show_type=547)。
+     * 单季剧返回业务码 101116 或无 547 cell 时返回空列表。
+     */
+    suspend fun fetchSeriesSeasons(seriesId: String): List<SeasonCard> = withContext(Dispatchers.IO) {
+        val sid = seriesId.trim()
+        if (!Regex("^\\d{1,30}$").matches(sid)) return@withContext emptyList()
+        val now = System.currentTimeMillis()
+        seasonsCache[sid]?.let { hit ->
+            if (hit.expiresAt > now) return@withContext hit.value
+        }
+
+        val device = deviceManager.getOrRegisterDevice(httpClient)
+        val candidates = buildList {
+            add(device)
+            if (device.deviceId != HongguoDeviceManager.DEFAULT_VERIFIED_DEVICE.deviceId) {
+                add(HongguoDeviceManager.DEFAULT_VERIFIED_DEVICE)
+            }
+        }
+        val sessionUuid = UUID.randomUUID().toString()
+
+        for (candDevice in candidates) {
+            val isFallback = candDevice.deviceId != device.deviceId
+            for (planApi in PLAN_APIS) {
+                try {
+                    val params = LinkedHashMap<String, String>()
+                    params.putAll(baseSearchDeviceParams(candDevice))
+                    params["book_id"] = sid
+                    params["from"] = "single_col_same_ip_series"
+                    params["scene"] = "10"
+                    params["session_uuid"] = sessionUuid
+                    params["user_is_login"] = "0"
+                    params["filter_ids"] = sid
+
+                    val extraHeaders = linkedMapOf(
+                        "x-ss-dp" to "8662",
+                        "x-tt-store-region" to "cn",
+                        "x-tt-store-region-src" to "did"
+                    )
+                    if (isFallback) extraHeaders["Cookie"] = candDevice.cookie
+
+                    val signed = HongguoSigners.V3Signer.signV3Request(
+                        baseUrl = planApi,
+                        params = params,
+                        body = null,
+                        deviceId = candDevice.deviceId,
+                        versionName = "7.3.9.32",
+                        userAgent = SEARCH_UA,
+                        extraHeaders = extraHeaders
+                    )
+                    val root = executeJson(signed, method = "GET", guardKeys = listOf("series_id", "book_id"))
+                    val code = root.intOrDefault("code", root.intOrDefault("Code", 0))
+                    // 101116 表示该剧没有系列其他季，直接缓存空结果
+                    if (code == 101116) {
+                        seasonsCache[sid] = CachedEntry(emptyList(), now + 180_000L)
+                        return@withContext emptyList()
+                    }
+                    if (code != 0) continue
+
+                    val dataArr = root.arrayOrNull("data") ?: JsonArray()
+                    val seen = HashSet<String>()
+                    val result = mutableListOf<SeasonCard>()
+                    for (cellEl in dataArr) {
+                        val cell = cellEl.takeIf { it.isJsonObject }?.asJsonObject ?: continue
+                        val showType = cell.intOrDefault("show_type", -1)
+                        if (showType != SHOW_TYPE_SERIES_SEASONS) continue
+                        val rows = cell.arrayOrNull("video_data") ?: continue
+                        for (rowEl in rows) {
+                            val row = rowEl.takeIf { it.isJsonObject }?.asJsonObject ?: continue
+                            val id = row.strOrEmpty("series_id")
+                            if (!Regex("^\\d{1,30}$").matches(id) || !seen.add(id)) continue
+                            val title = cleanText(
+                                row.strOrEmpty("title")
+                                    .ifEmpty { row.strOrEmpty("series_title") }
+                                    .ifEmpty { row.strOrEmpty("series_name") }
+                            )
+                            if (title.isEmpty()) continue
+                            result += SeasonCard(
+                                seriesId = id,
+                                title = title,
+                                cover = normalizeCover(row.strOrEmpty("cover").ifEmpty { row.strOrEmpty("series_cover") }),
+                                episodeCount = row.intOrDefault("episode_cnt", 0),
+                                seasonIndex = row.intOrDefault("season_index", 0)
+                            )
+                        }
+                    }
+                    seasonsCache[sid] = CachedEntry(result, now + 180_000L)
+                    return@withContext result
+                } catch (e: Throwable) {
+                    Log.w(TAG, "查询官方多季列表失败 ($planApi, fallback=$isFallback): ${e.message}")
+                }
+            }
+        }
+        emptyList()
+    }
+
     // ==================== 5. 播放取址与 Spade 解密 (app-source.js) ====================
 
     suspend fun fetchPlayInfo(vid: String, allowHevc: Boolean = true, forceRefresh: Boolean = false): PlayInfo = withContext(Dispatchers.IO) {
@@ -1342,6 +1449,13 @@ class HongguoApiClient(
             "https://api5-normal-sinfonlineb.fqnovel.com/novel/player/video_detail/v1/",
             "https://api5-normal-lf.fqnovel.com/novel/player/video_detail/v1/",
             "https://api5-normal-hl.fqnovel.com/novel/player/video_detail/v1/"
+        )
+
+        private const val SHOW_TYPE_SERIES_SEASONS = 547
+
+        private val PLAN_APIS = listOf(
+            "https://api5-normal-sinfonlinea.fqnovel.com/reading/bookapi/plan/v1/",
+            "https://api5-normal-sinfonlineb.fqnovel.com/reading/bookapi/plan/v1/"
         )
 
         private val PLAYBACK_V5_APIS = listOf(

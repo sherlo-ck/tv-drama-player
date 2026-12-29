@@ -6,8 +6,10 @@ import android.util.Log
 import com.tvdrama.player.data.model.DramaCategory
 import com.tvdrama.player.data.model.DramaDetail
 import com.tvdrama.player.data.model.DramaEpisode
+import com.tvdrama.player.data.model.DramaSeason
 import com.tvdrama.player.data.model.DramaSeries
 import com.tvdrama.player.data.source.DramaSource
+import com.tvdrama.player.util.SeasonMatcher
 
 /**
  * 红果短剧单机原生片源（实现标准 DramaSource 接口）。
@@ -69,6 +71,64 @@ class HongguoDramaSource(context: Context) : DramaSource {
             )
         }
         return DramaDetail(series = series, episodes = episodes)
+    }
+
+    override suspend fun getSeasons(series: DramaSeries): List<DramaSeason> {
+        val rawId = series.id.removePrefix("${SOURCE_ID}__")
+
+        // 1) 优先使用红果官方同 IP 系列剧接口 (single_col_same_ip_series)
+        // 过滤掉 episodeCount == 0 的“即将上线/待播”占位季，避免自动连播跳到无分集的预告季
+        val officialCards = runCatching { apiClient.fetchSeriesSeasons(rawId) }
+            .getOrDefault(emptyList())
+            .filter { it.episodeCount > 0 || it.seriesId == rawId }
+        if (officialCards.size >= 2) {
+            val mapped = officialCards.mapIndexed { pos, card ->
+                val fullId = "${SOURCE_ID}__${card.seriesId}"
+                val itemSeries = if (fullId == series.id) {
+                    series.copy(
+                        coverUrl = series.coverUrl.ifBlank { card.cover },
+                        totalEpisodes = if (series.totalEpisodes > 0) series.totalEpisodes else card.episodeCount
+                    )
+                } else {
+                    DramaSeries(
+                        id = fullId,
+                        sourceId = SOURCE_ID,
+                        title = card.title,
+                        coverUrl = card.cover,
+                        categoryId = series.categoryId,
+                        categoryName = series.categoryName,
+                        totalEpisodes = card.episodeCount,
+                        description = "",
+                        score = series.score,
+                        tags = series.tags,
+                        isPortrait = true
+                    )
+                }
+                val parsedIdx = SeasonMatcher.parseSeasonTitle(card.title).seasonIndex
+                val idx = when {
+                    card.seasonIndex > 0 -> card.seasonIndex
+                    parsedIdx != null && parsedIdx > 0 -> parsedIdx
+                    else -> pos + 1
+                }
+                DramaSeason(
+                    series = itemSeries,
+                    seasonIndex = idx,
+                    label = "第${idx}季"
+                )
+            }.sortedWith(compareBy<DramaSeason> { it.seasonIndex }.thenBy { it.series.id })
+                .distinctBy { it.series.id }
+
+            if (mapped.size >= 2 && mapped.any { it.series.id == series.id }) {
+                return mapped
+            }
+        }
+
+        // 2) 兜底：基于基础剧名搜索同系列其他季，精准匹配归组
+        val parsed = SeasonMatcher.parseSeasonTitle(series.title)
+        if (parsed.baseTitle.length < 2) return emptyList()
+        val searchKw = parsed.baseTitle.take(10)
+        val candidates = runCatching { search(searchKw) }.getOrDefault(emptyList())
+        return SeasonMatcher.matchSameSeries(series, candidates)
     }
 
     fun getCurrentDeviceId(): String =

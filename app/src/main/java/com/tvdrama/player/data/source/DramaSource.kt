@@ -2,6 +2,7 @@ package com.tvdrama.player.data.source
 
 import com.tvdrama.player.data.model.DramaCategory
 import com.tvdrama.player.data.model.DramaDetail
+import com.tvdrama.player.data.model.DramaSeason
 import com.tvdrama.player.data.model.DramaSeries
 
 /**
@@ -16,4 +17,5 @@ interface DramaSource {
     suspend fun getSeriesByCategory(categoryId: String, page: Int = 1): List<DramaSeries>
     suspend fun search(keyword: String): List<DramaSeries>
     suspend fun getDetail(seriesId: String): DramaDetail?
+    suspend fun getSeasons(series: DramaSeries): List<DramaSeason> = emptyList()
 }

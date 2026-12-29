@@ -57,6 +57,7 @@ fun TvPillButton(
     onClick: () -> Unit
 ) {
     var focused by remember { mutableStateOf(false) }
+    var centerKeyPressed by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(if (focused) 1.05f else 1f, label = "pillScale")
 
     val bg = when {
@@ -75,14 +76,27 @@ fun TvPillButton(
     Surface(
         modifier = modifier
             .scale(scale)
-            .onFocusChanged { focused = it.isFocused }
+            .onFocusChanged {
+                focused = it.isFocused
+                if (!it.isFocused) centerKeyPressed = false
+            }
             .onPreviewKeyEvent { ev ->
-                if (ev.type == KeyEventType.KeyUp &&
-                    (ev.key == Key.DirectionCenter || ev.key == Key.Enter || ev.key == Key.NumPadEnter)
-                ) {
-                    onClick()
-                    true
-                } else false
+                val isConfirmKey = ev.key == Key.DirectionCenter || ev.key == Key.Enter || ev.key == Key.NumPadEnter
+                if (!isConfirmKey) return@onPreviewKeyEvent false
+                when (ev.type) {
+                    KeyEventType.KeyDown -> {
+                        centerKeyPressed = true
+                        true
+                    }
+                    KeyEventType.KeyUp -> {
+                        if (centerKeyPressed) {
+                            centerKeyPressed = false
+                            onClick()
+                        }
+                        true
+                    }
+                    else -> false
+                }
             }
             .focusable()
             .clickable(onClick = onClick),
@@ -109,6 +123,7 @@ fun DramaPosterCard(
     onClick: () -> Unit
 ) {
     var focused by remember { mutableStateOf(false) }
+    var centerKeyPressed by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(if (focused) 1.06f else 1f, label = "posterScale")
 
     Column(
@@ -121,14 +136,27 @@ fun DramaPosterCard(
                 color = if (focused) TvColors.BorderFocused else TvColors.BorderIdle,
                 shape = RoundedCornerShape(14.dp)
             )
-            .onFocusChanged { focused = it.isFocused }
+            .onFocusChanged {
+                focused = it.isFocused
+                if (!it.isFocused) centerKeyPressed = false
+            }
             .onPreviewKeyEvent { ev ->
-                if (ev.type == KeyEventType.KeyUp &&
-                    (ev.key == Key.DirectionCenter || ev.key == Key.Enter || ev.key == Key.NumPadEnter)
-                ) {
-                    onClick()
-                    true
-                } else false
+                val isConfirmKey = ev.key == Key.DirectionCenter || ev.key == Key.Enter || ev.key == Key.NumPadEnter
+                if (!isConfirmKey) return@onPreviewKeyEvent false
+                when (ev.type) {
+                    KeyEventType.KeyDown -> {
+                        centerKeyPressed = true
+                        true
+                    }
+                    KeyEventType.KeyUp -> {
+                        if (centerKeyPressed) {
+                            centerKeyPressed = false
+                            onClick()
+                        }
+                        true
+                    }
+                    else -> false
+                }
             }
             .focusable()
             .clickable(onClick = onClick)
@@ -219,6 +247,7 @@ fun ContinueWatchCard(
     onClick: () -> Unit
 ) {
     var focused by remember { mutableStateOf(false) }
+    var centerKeyPressed by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(if (focused) 1.05f else 1f, label = "historyScale")
 
     Row(
@@ -233,14 +262,27 @@ fun ContinueWatchCard(
                 color = if (focused) TvColors.BorderFocused else TvColors.BorderIdle,
                 shape = RoundedCornerShape(14.dp)
             )
-            .onFocusChanged { focused = it.isFocused }
+            .onFocusChanged {
+                focused = it.isFocused
+                if (!it.isFocused) centerKeyPressed = false
+            }
             .onPreviewKeyEvent { ev ->
-                if (ev.type == KeyEventType.KeyUp &&
-                    (ev.key == Key.DirectionCenter || ev.key == Key.Enter || ev.key == Key.NumPadEnter)
-                ) {
-                    onClick()
-                    true
-                } else false
+                val isConfirmKey = ev.key == Key.DirectionCenter || ev.key == Key.Enter || ev.key == Key.NumPadEnter
+                if (!isConfirmKey) return@onPreviewKeyEvent false
+                when (ev.type) {
+                    KeyEventType.KeyDown -> {
+                        centerKeyPressed = true
+                        true
+                    }
+                    KeyEventType.KeyUp -> {
+                        if (centerKeyPressed) {
+                            centerKeyPressed = false
+                            onClick()
+                        }
+                        true
+                    }
+                    else -> false
+                }
             }
             .focusable()
             .clickable(onClick = onClick)

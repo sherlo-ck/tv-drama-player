@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LinearProgressIndicator
@@ -72,6 +73,7 @@ import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
 import com.tvdrama.player.data.model.AspectMode
 import com.tvdrama.player.data.model.DramaDetail
+import com.tvdrama.player.data.model.DramaSeason
 import com.tvdrama.player.data.source.DramaRepository
 import com.tvdrama.player.ui.components.TvPillButton
 import com.tvdrama.player.ui.theme.TvColors
@@ -87,11 +89,16 @@ fun TvPlayerScreen(
     initialEpisodeIndex: Int,
     initialPositionMs: Long,
     repository: DramaRepository,
+    onSwitchSeason: (DramaDetail) -> Unit = {},
     onExit: () -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val playerFocusRequester = remember { FocusRequester() }
+    val controlsPrimaryFocus = remember { FocusRequester() }
+    val drawerCloseFocus = remember { FocusRequester() }
+    val currentEpisodeFocus = remember { FocusRequester() }
+    val drawerGridState = rememberLazyGridState()
 
     val episodes = detail.episodes
     var currentEpIndex by remember {
@@ -104,8 +111,12 @@ fun TvPlayerScreen(
     var aspectMode by remember { mutableStateOf(repository.prefs.aspectMode) }
     var autoNext by remember { mutableStateOf(repository.prefs.autoNextEpisode) }
 
+    var nextSeason by remember { mutableStateOf<DramaSeason?>(null) }
+    var switchingSeason by remember { mutableStateOf(false) }
+
     var showControls by remember { mutableStateOf(true) }
     var showEpisodeDrawer by remember { mutableStateOf(false) }
+    var controlsActivityTick by remember { mutableIntStateOf(0) }
     var isBuffering by remember { mutableStateOf(true) }
     var isPlaying by remember { mutableStateOf(true) }
     var positionMs by remember { mutableLongStateOf(initialPositionMs) }
@@ -144,6 +155,30 @@ fun TvPlayerScreen(
         toastText = msg
     }
 
+    fun switchToNextSeason(autoTriggered: Boolean) {
+        val target = nextSeason ?: return
+        if (switchingSeason) return
+        switchingSeason = true
+        isBuffering = true
+        showEpisodeDrawer = false
+        showToast(
+            if (autoTriggered) "本季已播完，正在自动跳转 ${target.label} 第1集..."
+            else "正在加载 ${target.label}..."
+        )
+        scope.launch {
+            val nextDetail = runCatching { repository.getDetail(target.series) }.getOrNull()
+            if (nextDetail != null && nextDetail.episodes.isNotEmpty()) {
+                if (autoTriggered) delay(800L)
+                onSwitchSeason(nextDetail)
+            } else {
+                switchingSeason = false
+                isBuffering = false
+                showControls = true
+                showToast("未能获取到 ${target.label} 的可播放分集")
+            }
+        }
+    }
+
     fun loadCurrentEpisode(seekMs: Long = 0L, targetLine: Int = 0) {
         val ep = episodes.getOrNull(currentEpIndex) ?: return
         val allUrls = listOf(ep.playUrl) + ep.backupUrls
@@ -162,7 +197,12 @@ fun TvPlayerScreen(
         runCatching { playerFocusRequester.requestFocus() }
     }
 
-    // 监听播放器状态、结束自动连播、异常线路容错
+    // 后台静默探测是否存在下一季（没有则保持 null，不做任何额外打扰）
+    LaunchedEffect(detail.series.id) {
+        nextSeason = runCatching { repository.getNextSeason(detail.series) }.getOrNull()
+    }
+
+    // 监听播放器状态、结束自动连播（含自动跳下一季）、异常线路容错
     DisposableEffect(exoPlayer) {
         val listener = object : Player.Listener {
             override fun onPlaybackStateChanged(state: Int) {
@@ -176,6 +216,8 @@ fun TvPlayerScreen(
                         currentEpIndex += 1
                         showToast("自动连播 第${episodes[currentEpIndex].index}集")
                         loadCurrentEpisode(seekMs = 0L, targetLine = 0)
+                    } else if (autoNext && nextSeason != null) {
+                        switchToNextSeason(autoTriggered = true)
                     } else {
                         showControls = true
                         showToast("已播放至最后一集")
@@ -223,11 +265,39 @@ fun TvPlayerScreen(
         }
     }
 
-    // 控制浮层自动隐藏
-    LaunchedEffect(showControls, showEpisodeDrawer, isPlaying) {
+    // 控制浮层自动隐藏（遥控器每次交互刷新倒计时）
+    LaunchedEffect(showControls, showEpisodeDrawer, isPlaying, controlsActivityTick) {
         if (showControls && !showEpisodeDrawer && isPlaying) {
-            delay(4500)
+            delay(5000)
             showControls = false
+        }
+    }
+
+    // 浮层与播放画面的焦点自动流转，确保遥控器方向键永远有明确焦点
+    LaunchedEffect(showEpisodeDrawer, showControls) {
+        when {
+            showEpisodeDrawer -> {
+                if (episodes.isNotEmpty()) {
+                    val targetScroll = currentEpIndex.coerceIn(0, episodes.lastIndex)
+                    runCatching { drawerGridState.scrollToItem(targetScroll) }
+                }
+                delay(80L)
+                val focusedCurrent = runCatching {
+                    currentEpisodeFocus.requestFocus()
+                    true
+                }.getOrDefault(false)
+                if (!focusedCurrent) {
+                    runCatching { drawerCloseFocus.requestFocus() }
+                }
+            }
+            showControls -> {
+                delay(80L)
+                runCatching { controlsPrimaryFocus.requestFocus() }
+            }
+            else -> {
+                delay(40L)
+                runCatching { playerFocusRequester.requestFocus() }
+            }
         }
     }
 
@@ -263,9 +333,18 @@ fun TvPlayerScreen(
             .focusRequester(playerFocusRequester)
             .onPreviewKeyEvent { ev ->
                 if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                if (showEpisodeDrawer || showControls) {
+                if (showEpisodeDrawer) {
                     if (ev.key == Key.Menu) {
-                        showEpisodeDrawer = !showEpisodeDrawer
+                        showEpisodeDrawer = false
+                        return@onPreviewKeyEvent true
+                    }
+                    return@onPreviewKeyEvent false
+                }
+                if (showControls) {
+                    controlsActivityTick += 1
+                    if (ev.key == Key.Menu) {
+                        showControls = false
+                        showEpisodeDrawer = true
                         return@onPreviewKeyEvent true
                     }
                     return@onPreviewKeyEvent false
@@ -293,13 +372,14 @@ fun TvPlayerScreen(
                         true
                     }
                     Key.DirectionUp, Key.Menu -> {
+                        showControls = false
                         showEpisodeDrawer = true
                         true
                     }
                     else -> false
                 }
             }
-            .focusable()
+            .focusable(enabled = !showEpisodeDrawer && !showControls)
     ) {
         // 竖屏短剧大屏氛围背景（仅在 FIT_BLUR 模式下显示柔和暗化背景）
         if (aspectMode == AspectMode.FIT_BLUR && detail.series.coverUrl.isNotBlank()) {
@@ -318,12 +398,15 @@ fun TvPlayerScreen(
             )
         }
 
-        // Media3 ExoPlayer 画面视图
+        // Media3 ExoPlayer 画面视图（显式禁用焦点，避免遥控器方向键被视频视图吸走）
         AndroidView(
             factory = { ctx ->
                 PlayerView(ctx).apply {
                     useController = false
                     player = exoPlayer
+                    isFocusable = false
+                    isFocusableInTouchMode = false
+                    descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
                     layoutParams = FrameLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.MATCH_PARENT
@@ -438,11 +521,16 @@ fun TvPlayerScreen(
                         TvPillButton(
                             label = if (isPlaying) "暂停" else "播放",
                             accent = true,
-                            onClick = { if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play() }
+                            modifier = Modifier.focusRequester(controlsPrimaryFocus),
+                            onClick = {
+                                controlsActivityTick += 1
+                                if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
+                            }
                         )
                         TvPillButton(
                             label = "上一集",
                             onClick = {
+                                controlsActivityTick += 1
                                 if (currentEpIndex > 0) {
                                     persistProgress()
                                     currentEpIndex -= 1
@@ -453,6 +541,7 @@ fun TvPlayerScreen(
                         TvPillButton(
                             label = "下一集",
                             onClick = {
+                                controlsActivityTick += 1
                                 if (currentEpIndex + 1 < episodes.size) {
                                     persistProgress()
                                     currentEpIndex += 1
@@ -462,8 +551,22 @@ fun TvPlayerScreen(
                         )
                         TvPillButton(
                             label = "选集 (${currentEpIndex + 1}/${episodes.size})",
-                            onClick = { showEpisodeDrawer = true }
+                            onClick = {
+                                showControls = false
+                                showEpisodeDrawer = true
+                            }
                         )
+                        val upcomingSeason = nextSeason
+                        if (upcomingSeason != null) {
+                            TvPillButton(
+                                label = if (switchingSeason) "切换中..." else "下一季 (${upcomingSeason.label})",
+                                onClick = {
+                                    controlsActivityTick += 1
+                                    persistProgress()
+                                    switchToNextSeason(autoTriggered = false)
+                                }
+                            )
+                        }
                         TvPillButton(
                             label = "倍速 ${speed}x",
                             onClick = {
@@ -526,14 +629,27 @@ fun TvPlayerScreen(
                     )
                     TvPillButton(
                         label = "关闭",
+                        modifier = Modifier.focusRequester(drawerCloseFocus),
                         onClick = {
                             showEpisodeDrawer = false
-                            runCatching { playerFocusRequester.requestFocus() }
+                        }
+                    )
+                }
+                val drawerNextSeason = nextSeason
+                if (drawerNextSeason != null) {
+                    Spacer(modifier = Modifier.height(12.dp))
+                    TvPillButton(
+                        label = if (switchingSeason) "正在加载下一季..." else "跳至下一季（${drawerNextSeason.label}）",
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = {
+                            persistProgress()
+                            switchToNextSeason(autoTriggered = false)
                         }
                     )
                 }
                 Spacer(modifier = Modifier.height(16.dp))
                 LazyVerticalGrid(
+                    state = drawerGridState,
                     columns = GridCells.Fixed(3),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -546,6 +662,7 @@ fun TvPlayerScreen(
                             label = "第${ep.index}集",
                             selected = isCurrent,
                             accent = isCurrent,
+                            modifier = if (isCurrent) Modifier.focusRequester(currentEpisodeFocus) else Modifier,
                             onClick = {
                                 persistProgress()
                                 val targetIdx = episodes.indexOfFirst { it.index == ep.index }
@@ -554,7 +671,6 @@ fun TvPlayerScreen(
                                     loadCurrentEpisode(0L, 0)
                                     showEpisodeDrawer = false
                                     showControls = false
-                                    runCatching { playerFocusRequester.requestFocus() }
                                 }
                             }
                         )

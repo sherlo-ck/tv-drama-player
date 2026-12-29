@@ -12,9 +12,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
@@ -35,10 +37,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.tvdrama.player.data.model.DramaDetail
+import com.tvdrama.player.data.model.DramaSeason
 import com.tvdrama.player.data.model.DramaSeries
 import com.tvdrama.player.data.source.DramaRepository
 import com.tvdrama.player.ui.components.TvPillButton
 import com.tvdrama.player.ui.theme.TvColors
+import com.tvdrama.player.util.SeasonMatcher
 import kotlinx.coroutines.launch
 
 @Composable
@@ -46,14 +50,20 @@ fun DetailScreen(
     series: DramaSeries,
     repository: DramaRepository,
     onBack: () -> Unit,
+    onSelectSeries: (DramaSeries) -> Unit = {},
     onPlay: (DramaDetail, Int, Long) -> Unit
 ) {
     val scope = rememberCoroutineScope()
     val isFavorite by repository.observeIsFavorite(series.id).collectAsState(initial = false)
     var detail by remember { mutableStateOf<DramaDetail?>(null) }
+    var seasons by remember { mutableStateOf<List<DramaSeason>>(emptyList()) }
     var savedEpisode by remember { mutableStateOf(1) }
     var savedPositionMs by remember { mutableStateOf(0L) }
     var loading by remember { mutableStateOf(true) }
+
+    val nextSeason = remember(seasons, series.id) {
+        SeasonMatcher.findNextSeason(seasons, series.id)
+    }
 
     LaunchedEffect(series.id) {
         loading = true
@@ -67,6 +77,12 @@ fun DetailScreen(
             savedPositionMs = 0L
         }
         loading = false
+    }
+
+    // 后台异步加载同系列多季列表，不阻塞分集列表展示
+    LaunchedEffect(series.id) {
+        seasons = emptyList()
+        seasons = runCatching { repository.getSeasons(series) }.getOrDefault(emptyList())
     }
 
     Column(
@@ -110,8 +126,10 @@ fun DetailScreen(
                     fontWeight = FontWeight.SemiBold
                 )
                 Spacer(modifier = Modifier.height(12.dp))
+                val displayIntro = detail?.series?.description?.takeIf { it.isNotBlank() }
+                    ?: series.description
                 Text(
-                    text = series.description.ifBlank { "暂无简介" },
+                    text = displayIntro.ifBlank { "暂无简介" },
                     color = TvColors.TextSecondary,
                     fontSize = 15.sp,
                     lineHeight = 22.sp,
@@ -127,6 +145,12 @@ fun DetailScreen(
                             detail?.let { d -> onPlay(d, savedEpisode, savedPositionMs) }
                         }
                     )
+                    if (nextSeason != null) {
+                        TvPillButton(
+                            label = "查看下一季（${nextSeason.label}）",
+                            onClick = { onSelectSeries(nextSeason.series) }
+                        )
+                    }
                     TvPillButton(
                         label = if (isFavorite) "已追剧收藏" else "加入追剧",
                         selected = isFavorite,
@@ -142,7 +166,39 @@ fun DetailScreen(
             }
         }
 
-        Spacer(modifier = Modifier.height(26.dp))
+        if (seasons.size >= 2) {
+            Spacer(modifier = Modifier.height(18.dp))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = "系列选季（共 ${seasons.size} 季）",
+                    color = TvColors.TextPrimary,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    items(seasons, key = { it.series.id }) { s ->
+                        val isCurrent = s.series.id == series.id
+                        TvPillButton(
+                            label = s.label,
+                            selected = isCurrent,
+                            accent = isCurrent,
+                            onClick = {
+                                if (!isCurrent) onSelectSeries(s.series)
+                            }
+                        )
+                    }
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(20.dp))
         Text(
             text = "选集列表（遥控器方向键选择，按确认键直接播放）",
             color = TvColors.TextPrimary,
