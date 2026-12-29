@@ -4,6 +4,7 @@ import android.content.Context
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
 import com.tvdrama.player.data.model.AspectMode
+import com.tvdrama.player.data.model.VideoQuality
 
 class AppPrefs(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences("tv_drama_prefs", Context.MODE_PRIVATE)
@@ -24,6 +25,10 @@ class AppPrefs(context: Context) {
     var autoNextEpisode: Boolean
         get() = prefs.getBoolean(KEY_AUTO_NEXT, true)
         set(value) = prefs.edit().putBoolean(KEY_AUTO_NEXT, value).apply()
+
+    var preferredQuality: VideoQuality
+        get() = VideoQuality.fromCode(prefs.getString(KEY_QUALITY, VideoQuality.AUTO.code))
+        set(value) = prefs.edit().putString(KEY_QUALITY, value.code).apply()
 
     var demoSourceEnabled: Boolean
         get() = prefs.getBoolean(KEY_DEMO_ENABLED, true)
@@ -79,6 +84,7 @@ class AppPrefs(context: Context) {
         private const val KEY_SPEED = "playback_speed"
         private const val KEY_ASPECT = "aspect_mode"
         private const val KEY_AUTO_NEXT = "auto_next_episode"
+        private const val KEY_QUALITY = "preferred_quality"
         private const val KEY_DEMO_ENABLED = "demo_source_enabled"
         private const val KEY_HONGGUO_ENABLED = "hongguo_source_enabled"
         private const val KEY_SEARCH_HISTORY = "search_history"

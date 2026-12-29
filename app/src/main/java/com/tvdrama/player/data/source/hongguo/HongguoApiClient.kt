@@ -933,14 +933,19 @@ class HongguoApiClient(
 
     // ==================== 5. 播放取址与 Spade 解密 (app-source.js) ====================
 
-    suspend fun fetchPlayInfo(vid: String, allowHevc: Boolean = true, forceRefresh: Boolean = false): PlayInfo = withContext(Dispatchers.IO) {
+    suspend fun fetchPlayInfo(
+        vid: String,
+        allowHevc: Boolean = true,
+        quality: String = "auto",
+        forceRefresh: Boolean = false
+    ): PlayInfo = withContext(Dispatchers.IO) {
         val cleanVid = vid.trim()
         require(Regex("^\\d{1,30}$").matches(cleanVid)) { "无效的分集编号" }
 
         if (!forceRefresh) {
             val cached = videoModelCache[cleanVid]
             if (cached != null && cached.expiresAt > System.currentTimeMillis()) {
-                runCatching { return@withContext parseVideoModel(cleanVid, cached.value, allowHevc) }
+                runCatching { return@withContext parseVideoModel(cleanVid, cached.value, allowHevc, quality) }
                     .onFailure { videoModelCache.remove(cleanVid) }
             }
         } else {
@@ -949,7 +954,7 @@ class HongguoApiClient(
 
         try {
             val model = resolveVideoModel(cleanVid)
-            return@withContext parseVideoModel(cleanVid, model, allowHevc)
+            return@withContext parseVideoModel(cleanVid, model, allowHevc, quality)
         } catch (err: Throwable) {
             val now = System.currentTimeMillis()
             val shouldRotate = (err.message?.contains("空响应") == true || err.message?.contains("风控冷却") == true) &&
@@ -959,7 +964,7 @@ class HongguoApiClient(
                 Log.w(TAG, "播放通道遇设备限流，自动更换匿名设备并重试 vid=$cleanVid")
                 runCatching { deviceManager.rotateDevice(httpClient) }
                 val retryModel = resolveVideoModel(cleanVid)
-                return@withContext parseVideoModel(cleanVid, retryModel, allowHevc)
+                return@withContext parseVideoModel(cleanVid, retryModel, allowHevc, quality)
             }
             throw err
         }
@@ -1180,7 +1185,12 @@ class HongguoApiClient(
         return if (hasItems) model else null
     }
 
-    private fun parseVideoModel(vid: String, model: JsonObject, allowHevc: Boolean): PlayInfo {
+    private fun parseVideoModel(
+        vid: String,
+        model: JsonObject,
+        allowHevc: Boolean,
+        requestedQuality: String = "auto"
+    ): PlayInfo {
         val rawList = mutableListOf<JsonObject>()
         val vl = model.get("video_list")
         when {
@@ -1222,15 +1232,40 @@ class HongguoApiClient(
             throw IllegalStateException(if (allowHevc) "本集暂无兼容的 H.264/HEVC 片源" else "本集暂无 H.264 兼容片源")
         }
 
-        val bestPixels = candidates.first().pixels
-        val topTier = if (bestPixels > 0) candidates.filter { it.pixels == bestPixels } else candidates.take(1)
+        val normReq = requestedQuality.trim().lowercase()
+        val targetPixels = if (normReq.isEmpty() || normReq == "auto") {
+            0
+        } else {
+            Regex("\\d+").find(normReq)?.value?.toIntOrNull() ?: 0
+        }
+
+        val selectedTier: List<Candidate> = if (targetPixels <= 0) {
+            val bestPixels = candidates.first().pixels
+            if (bestPixels > 0) candidates.filter { it.pixels == bestPixels } else candidates.take(1)
+        } else {
+            val exact = candidates.filter {
+                it.pixels == targetPixels || it.quality.equals(normReq, ignoreCase = true)
+            }
+            if (exact.isNotEmpty()) {
+                exact
+            } else {
+                // 没有精确匹配档位时，优先选不超过目标清晰度的最高档，否则选全集最低档
+                val notAbove = candidates.filter { it.pixels in 1..targetPixels }
+                val fallbackPixels = if (notAbove.isNotEmpty()) {
+                    notAbove.maxOf { it.pixels }
+                } else {
+                    candidates.filter { it.pixels > 0 }.minOfOrNull { it.pixels } ?: 0
+                }
+                if (fallbackPixels > 0) candidates.filter { it.pixels == fallbackPixels } else candidates.take(1)
+            }
+        }
         val keySeedB64 = model.strOrEmpty("key_seed")
         val keySeed = if (keySeedB64.isNotEmpty()) HongguoSigners.base64Decode(keySeedB64) else null
 
         val variants = mutableListOf<PlayVariant>()
         val seen = HashSet<String>()
 
-        for (c in topTier) {
+        for (c in selectedTier) {
             val spade = c.item.strOrEmpty("spade_a").ifEmpty { c.item.objOrNull("encrypt_info")?.strOrEmpty("spade_a").orEmpty() }
             val keyBytes = if (spade.isNotEmpty()) deriveContentKey(spade) else null
             val rawUrls = mutableListOf<String>()

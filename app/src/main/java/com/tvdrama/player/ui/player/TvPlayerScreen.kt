@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -74,6 +75,7 @@ import coil.compose.AsyncImage
 import com.tvdrama.player.data.model.AspectMode
 import com.tvdrama.player.data.model.DramaDetail
 import com.tvdrama.player.data.model.DramaSeason
+import com.tvdrama.player.data.model.VideoQuality
 import com.tvdrama.player.data.source.DramaRepository
 import com.tvdrama.player.ui.components.TvPillButton
 import com.tvdrama.player.ui.theme.TvColors
@@ -98,6 +100,8 @@ fun TvPlayerScreen(
     val controlsPrimaryFocus = remember { FocusRequester() }
     val drawerCloseFocus = remember { FocusRequester() }
     val currentEpisodeFocus = remember { FocusRequester() }
+    val qualityCloseFocus = remember { FocusRequester() }
+    val currentQualityFocus = remember { FocusRequester() }
     val drawerGridState = rememberLazyGridState()
 
     val episodes = detail.episodes
@@ -109,6 +113,7 @@ fun TvPlayerScreen(
     var lineIndex by remember { mutableIntStateOf(0) }
     var speed by remember { mutableFloatStateOf(repository.prefs.playbackSpeed) }
     var aspectMode by remember { mutableStateOf(repository.prefs.aspectMode) }
+    var quality by remember { mutableStateOf(repository.prefs.preferredQuality) }
     var autoNext by remember { mutableStateOf(repository.prefs.autoNextEpisode) }
 
     var nextSeason by remember { mutableStateOf<DramaSeason?>(null) }
@@ -116,6 +121,7 @@ fun TvPlayerScreen(
 
     var showControls by remember { mutableStateOf(true) }
     var showEpisodeDrawer by remember { mutableStateOf(false) }
+    var showQualityDrawer by remember { mutableStateOf(false) }
     var controlsActivityTick by remember { mutableIntStateOf(0) }
     var isBuffering by remember { mutableStateOf(true) }
     var isPlaying by remember { mutableStateOf(true) }
@@ -179,13 +185,18 @@ fun TvPlayerScreen(
         }
     }
 
-    fun loadCurrentEpisode(seekMs: Long = 0L, targetLine: Int = 0) {
+    fun loadCurrentEpisode(
+        seekMs: Long = 0L,
+        targetLine: Int = 0,
+        targetQuality: VideoQuality = quality
+    ) {
         val ep = episodes.getOrNull(currentEpIndex) ?: return
         val allUrls = listOf(ep.playUrl) + ep.backupUrls
-        val url = allUrls.getOrNull(targetLine) ?: ep.playUrl
+        val rawUrl = allUrls.getOrNull(targetLine) ?: ep.playUrl
+        val resolvedUrl = applyQualityParam(rawUrl, targetQuality)
         lineIndex = targetLine
         isBuffering = true
-        exoPlayer.setMediaItem(MediaItem.fromUri(url), seekMs)
+        exoPlayer.setMediaItem(MediaItem.fromUri(resolvedUrl), seekMs)
         exoPlayer.playbackParameters = PlaybackParameters(speed)
         exoPlayer.prepare()
         exoPlayer.playWhenReady = true
@@ -266,16 +277,26 @@ fun TvPlayerScreen(
     }
 
     // 控制浮层自动隐藏（遥控器每次交互刷新倒计时）
-    LaunchedEffect(showControls, showEpisodeDrawer, isPlaying, controlsActivityTick) {
-        if (showControls && !showEpisodeDrawer && isPlaying) {
+    LaunchedEffect(showControls, showEpisodeDrawer, showQualityDrawer, isPlaying, controlsActivityTick) {
+        if (showControls && !showEpisodeDrawer && !showQualityDrawer && isPlaying) {
             delay(5000)
             showControls = false
         }
     }
 
     // 浮层与播放画面的焦点自动流转，确保遥控器方向键永远有明确焦点
-    LaunchedEffect(showEpisodeDrawer, showControls) {
+    LaunchedEffect(showEpisodeDrawer, showQualityDrawer, showControls) {
         when {
+            showQualityDrawer -> {
+                delay(80L)
+                val focusedCurrent = runCatching {
+                    currentQualityFocus.requestFocus()
+                    true
+                }.getOrDefault(false)
+                if (!focusedCurrent) {
+                    runCatching { qualityCloseFocus.requestFocus() }
+                }
+            }
             showEpisodeDrawer -> {
                 if (episodes.isNotEmpty()) {
                     val targetScroll = currentEpIndex.coerceIn(0, episodes.lastIndex)
@@ -311,13 +332,14 @@ fun TvPlayerScreen(
 
     BackHandler {
         when {
+            showQualityDrawer -> {
+                showQualityDrawer = false
+            }
             showEpisodeDrawer -> {
                 showEpisodeDrawer = false
-                runCatching { playerFocusRequester.requestFocus() }
             }
             showControls -> {
                 showControls = false
-                runCatching { playerFocusRequester.requestFocus() }
             }
             else -> {
                 persistProgress()
@@ -333,6 +355,13 @@ fun TvPlayerScreen(
             .focusRequester(playerFocusRequester)
             .onPreviewKeyEvent { ev ->
                 if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                if (showQualityDrawer) {
+                    if (ev.key == Key.Menu) {
+                        showQualityDrawer = false
+                        return@onPreviewKeyEvent true
+                    }
+                    return@onPreviewKeyEvent false
+                }
                 if (showEpisodeDrawer) {
                     if (ev.key == Key.Menu) {
                         showEpisodeDrawer = false
@@ -379,7 +408,7 @@ fun TvPlayerScreen(
                     else -> false
                 }
             }
-            .focusable(enabled = !showEpisodeDrawer && !showControls)
+            .focusable(enabled = !showEpisodeDrawer && !showQualityDrawer && !showControls)
     ) {
         // 竖屏短剧大屏氛围背景（仅在 FIT_BLUR 模式下显示柔和暗化背景）
         if (aspectMode == AspectMode.FIT_BLUR && detail.series.coverUrl.isNotBlank()) {
@@ -452,11 +481,12 @@ fun TvPlayerScreen(
 
         // 顶部与底部控制栏
         AnimatedVisibility(
-            visible = showControls && !showEpisodeDrawer,
+            visible = showControls && !showEpisodeDrawer && !showQualityDrawer,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier.fillMaxSize()
         ) {
+            val isQualityAdjustable = currentEpisode?.playUrl?.let { isProxyStreamUrl(it) } == true
             Box(modifier = Modifier.fillMaxSize()) {
                 // 顶部标题条
                 Row(
@@ -482,7 +512,10 @@ fun TvPlayerScreen(
                         )
                     }
                     Text(
-                        text = "${speed}x  |  ${aspectMode.label}",
+                        text = buildString {
+                            if (isQualityAdjustable) append("${quality.label}  |  ")
+                            append("${speed}x  |  ${aspectMode.label}")
+                        },
                         color = TvColors.Accent,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.SemiBold
@@ -517,84 +550,113 @@ fun TvPlayerScreen(
                         trackColor = TvColors.BorderIdle
                     )
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        TvPillButton(
-                            label = if (isPlaying) "暂停" else "播放",
-                            accent = true,
-                            modifier = Modifier.focusRequester(controlsPrimaryFocus),
-                            onClick = {
-                                controlsActivityTick += 1
-                                if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
-                            }
-                        )
-                        TvPillButton(
-                            label = "上一集",
-                            onClick = {
-                                controlsActivityTick += 1
-                                if (currentEpIndex > 0) {
-                                    persistProgress()
-                                    currentEpIndex -= 1
-                                    loadCurrentEpisode(0L, 0)
-                                } else showToast("已经是第 1 集")
-                            }
-                        )
-                        TvPillButton(
-                            label = "下一集",
-                            onClick = {
-                                controlsActivityTick += 1
-                                if (currentEpIndex + 1 < episodes.size) {
-                                    persistProgress()
-                                    currentEpIndex += 1
-                                    loadCurrentEpisode(0L, 0)
-                                } else showToast("已经是最后一集")
-                            }
-                        )
-                        TvPillButton(
-                            label = "选集 (${currentEpIndex + 1}/${episodes.size})",
-                            onClick = {
-                                showControls = false
-                                showEpisodeDrawer = true
-                            }
-                        )
-                        val upcomingSeason = nextSeason
-                        if (upcomingSeason != null) {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        item("play_pause") {
                             TvPillButton(
-                                label = if (switchingSeason) "切换中..." else "下一季 (${upcomingSeason.label})",
+                                label = if (isPlaying) "暂停" else "播放",
+                                accent = true,
+                                modifier = Modifier.focusRequester(controlsPrimaryFocus),
                                 onClick = {
                                     controlsActivityTick += 1
-                                    persistProgress()
-                                    switchToNextSeason(autoTriggered = false)
+                                    if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
                                 }
                             )
                         }
-                        TvPillButton(
-                            label = "倍速 ${speed}x",
-                            onClick = {
-                                val speeds = listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
-                                val next = speeds[(speeds.indexOf(speed) + 1) % speeds.size]
-                                speed = next
-                                repository.prefs.playbackSpeed = next
-                                exoPlayer.playbackParameters = PlaybackParameters(next)
-                                showToast("已切换播放速度：${next}x")
+                        item("prev_ep") {
+                            TvPillButton(
+                                label = "上一集",
+                                onClick = {
+                                    controlsActivityTick += 1
+                                    if (currentEpIndex > 0) {
+                                        persistProgress()
+                                        currentEpIndex -= 1
+                                        loadCurrentEpisode(0L, 0)
+                                    } else showToast("已经是第 1 集")
+                                }
+                            )
+                        }
+                        item("next_ep") {
+                            TvPillButton(
+                                label = "下一集",
+                                onClick = {
+                                    controlsActivityTick += 1
+                                    if (currentEpIndex + 1 < episodes.size) {
+                                        persistProgress()
+                                        currentEpIndex += 1
+                                        loadCurrentEpisode(0L, 0)
+                                    } else showToast("已经是最后一集")
+                                }
+                            )
+                        }
+                        item("episodes") {
+                            TvPillButton(
+                                label = "选集 (${currentEpIndex + 1}/${episodes.size})",
+                                onClick = {
+                                    showControls = false
+                                    showEpisodeDrawer = true
+                                }
+                            )
+                        }
+                        if (isQualityAdjustable) {
+                            item("quality") {
+                                TvPillButton(
+                                    label = "清晰度 ${quality.label}",
+                                    onClick = {
+                                        showControls = false
+                                        showQualityDrawer = true
+                                    }
+                                )
                             }
-                        )
-                        TvPillButton(
-                            label = aspectMode.label,
-                            onClick = {
-                                val modes = AspectMode.entries
-                                val next = modes[(modes.indexOf(aspectMode) + 1) % modes.size]
-                                aspectMode = next
-                                repository.prefs.aspectMode = next
-                                showToast("画面模式：${next.label}")
+                        }
+                        val upcomingSeason = nextSeason
+                        if (upcomingSeason != null) {
+                            item("next_season") {
+                                TvPillButton(
+                                    label = if (switchingSeason) "切换中..." else "下一季 (${upcomingSeason.label})",
+                                    onClick = {
+                                        controlsActivityTick += 1
+                                        persistProgress()
+                                        switchToNextSeason(autoTriggered = false)
+                                    }
+                                )
                             }
-                        )
-                        TvPillButton(
-                            label = "退出播放",
-                            onClick = {
-                                persistProgress()
-                                onExit()
-                            }
-                        )
+                        }
+                        item("speed") {
+                            TvPillButton(
+                                label = "倍速 ${speed}x",
+                                onClick = {
+                                    controlsActivityTick += 1
+                                    val speeds = listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
+                                    val next = speeds[(speeds.indexOf(speed) + 1) % speeds.size]
+                                    speed = next
+                                    repository.prefs.playbackSpeed = next
+                                    exoPlayer.playbackParameters = PlaybackParameters(next)
+                                    showToast("已切换播放速度：${next}x")
+                                }
+                            )
+                        }
+                        item("aspect") {
+                            TvPillButton(
+                                label = aspectMode.label,
+                                onClick = {
+                                    controlsActivityTick += 1
+                                    val modes = AspectMode.entries
+                                    val next = modes[(modes.indexOf(aspectMode) + 1) % modes.size]
+                                    aspectMode = next
+                                    repository.prefs.aspectMode = next
+                                    showToast("画面模式：${next.label}")
+                                }
+                            )
+                        }
+                        item("exit") {
+                            TvPillButton(
+                                label = "退出播放",
+                                onClick = {
+                                    persistProgress()
+                                    onExit()
+                                }
+                            )
+                        }
                     }
                 }
             }
@@ -678,6 +740,88 @@ fun TvPlayerScreen(
                 }
             }
         }
+
+        // 右侧清晰度选择抽屉
+        AnimatedVisibility(
+            visible = showQualityDrawer,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .fillMaxHeight()
+                .width(340.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0xEE111622))
+                    .padding(24.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "切换清晰度",
+                        color = Color.White,
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    TvPillButton(
+                        label = "关闭",
+                        modifier = Modifier.focusRequester(qualityCloseFocus),
+                        onClick = { showQualityDrawer = false }
+                    )
+                }
+                Text(
+                    text = "切换后将在当前进度自动无缝续播",
+                    color = TvColors.TextSecondary,
+                    fontSize = 13.sp
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                VideoQuality.entries.forEach { q ->
+                    val isCurrent = q == quality
+                    TvPillButton(
+                        label = if (isCurrent) "${q.label}（当前）" else q.label,
+                        selected = isCurrent,
+                        accent = isCurrent,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .then(if (isCurrent) Modifier.focusRequester(currentQualityFocus) else Modifier),
+                        onClick = {
+                            if (q == quality) {
+                                showQualityDrawer = false
+                            } else {
+                                val resumePos = exoPlayer.currentPosition.coerceAtLeast(0L)
+                                quality = q
+                                repository.prefs.preferredQuality = q
+                                showQualityDrawer = false
+                                showControls = false
+                                showToast("正在切换清晰度：${q.label}")
+                                loadCurrentEpisode(seekMs = resumePos, targetLine = 0, targetQuality = q)
+                            }
+                        }
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun isProxyStreamUrl(url: String): Boolean =
+    url.startsWith("http://127.0.0.1:") && url.contains("/stream/")
+
+private fun applyQualityParam(rawUrl: String, quality: VideoQuality): String {
+    if (!isProxyStreamUrl(rawUrl)) return rawUrl
+    val qRegex = Regex("([?&])q=[^&]*")
+    return if (qRegex.containsMatchIn(rawUrl)) {
+        qRegex.replace(rawUrl, "$1q=${quality.code}")
+    } else if (rawUrl.contains('?')) {
+        "$rawUrl&q=${quality.code}"
+    } else {
+        "$rawUrl?q=${quality.code}"
     }
 }
 

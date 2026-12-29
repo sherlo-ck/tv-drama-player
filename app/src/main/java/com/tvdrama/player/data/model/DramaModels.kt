@@ -50,6 +50,20 @@ enum class AspectMode(val label: String) {
     FILL_CROP("全屏铺满")
 }
 
+enum class VideoQuality(val code: String, val label: String, val targetPixels: Int) {
+    AUTO("auto", "自动最高", 0),
+    P1080("1080p", "1080P", 1080),
+    P720("720p", "720P", 720),
+    P540("540p", "540P", 540),
+    P480("480p", "480P", 480),
+    P360("360p", "360P", 360);
+
+    companion object {
+        fun fromCode(code: String?): VideoQuality =
+            entries.firstOrNull { it.code.equals(code?.trim(), ignoreCase = true) } ?: AUTO
+    }
+}
+
 data class WatchRecord(
     val series: DramaSeries,
     val episodeIndex: Int,

@@ -86,9 +86,15 @@ class LocalCencProxyServer(
         return boundPort
     }
 
-    fun streamUrl(vid: String, allowHevc: Boolean = true, nextVid: String? = null): String {
+    fun streamUrl(
+        vid: String,
+        allowHevc: Boolean = true,
+        nextVid: String? = null,
+        quality: String = "auto"
+    ): String {
         val port = ensureStarted()
-        val sb = StringBuilder("http://127.0.0.1:$port/stream/$vid?hevc=${if (allowHevc) 1 else 0}")
+        val cleanQ = quality.trim().lowercase().ifEmpty { "auto" }
+        val sb = StringBuilder("http://127.0.0.1:$port/stream/$vid?hevc=${if (allowHevc) 1 else 0}&q=$cleanQ")
         if (!nextVid.isNullOrBlank()) sb.append("&next_vid=").append(nextVid)
         return sb.toString()
     }
@@ -156,27 +162,28 @@ class LocalCencProxyServer(
 
                 val query = parseQuery(queryPart)
                 val allowHevc = query["hevc"] != "0"
+                val quality = query["q"]?.trim()?.lowercase()?.ifEmpty { "auto" } ?: "auto"
                 val nextVid = query["next_vid"]
                 val rangeHeader = headers["range"]
-                val cacheKey = "$vid:${if (allowHevc) "hevc" else "h264"}"
+                val cacheKey = "$vid:${if (allowHevc) "hevc" else "h264"}:$quality"
 
                 // 优先命中整集缓冲
                 fullBufferCache[cacheKey]?.let { fullBuf ->
                     serveBuffer(output, method, rangeHeader, fullBuf)
-                    schedulePrefetch(nextVid, allowHevc)
+                    schedulePrefetch(nextVid, allowHevc, quality)
                     return
                 }
 
-                val cachedPlan = resolvePlanOrNull(vid, allowHevc, cacheKey)
+                val cachedPlan = resolvePlanOrNull(vid, allowHevc, quality, cacheKey)
                 if (cachedPlan != null) {
                     serveStreamingPlan(output, method, rangeHeader, cachedPlan)
-                    schedulePrefetch(nextVid, allowHevc)
+                    schedulePrefetch(nextVid, allowHevc, quality)
                 } else {
                     // CDN 不支持 Range，降级全量下载解密并缓存
-                    val fullBuf = downloadAndDecryptFull(vid, allowHevc)
+                    val fullBuf = downloadAndDecryptFull(vid, allowHevc, quality)
                     fullBufferCache[cacheKey] = fullBuf
                     serveBuffer(output, method, rangeHeader, fullBuf)
-                    schedulePrefetch(nextVid, allowHevc)
+                    schedulePrefetch(nextVid, allowHevc, quality)
                 }
             } catch (e: Throwable) {
                 if (!conn.isClosed) {
@@ -187,14 +194,14 @@ class LocalCencProxyServer(
         }
     }
 
-    private fun resolvePlanOrNull(vid: String, allowHevc: Boolean, cacheKey: String): CachedPlan? {
+    private fun resolvePlanOrNull(vid: String, allowHevc: Boolean, quality: String, cacheKey: String): CachedPlan? {
         val now = System.currentTimeMillis()
         planCache[cacheKey]?.let { hit ->
             if (hit.expiresAt > now) return hit
             planCache.remove(cacheKey)
         }
 
-        val playInfo = runBlocking { apiClient.fetchPlayInfo(vid, allowHevc = allowHevc) }
+        val playInfo = runBlocking { apiClient.fetchPlayInfo(vid, allowHevc = allowHevc, quality = quality) }
         var lastError: Throwable? = null
         var anyRangeUnsupported = false
 
@@ -349,8 +356,8 @@ class LocalCencProxyServer(
         }
     }
 
-    private fun downloadAndDecryptFull(vid: String, allowHevc: Boolean): ByteArray {
-        val playInfo = runBlocking { apiClient.fetchPlayInfo(vid, allowHevc = allowHevc) }
+    private fun downloadAndDecryptFull(vid: String, allowHevc: Boolean, quality: String): ByteArray {
+        val playInfo = runBlocking { apiClient.fetchPlayInfo(vid, allowHevc = allowHevc, quality = quality) }
         var lastErr: Throwable? = null
         for (variant in playInfo.variants) {
             try {
@@ -385,13 +392,13 @@ class LocalCencProxyServer(
         output.flush()
     }
 
-    private fun schedulePrefetch(nextVid: String?, allowHevc: Boolean) {
+    private fun schedulePrefetch(nextVid: String?, allowHevc: Boolean, quality: String) {
         if (nextVid.isNullOrBlank() || !Regex("^\\d{1,30}$").matches(nextVid)) return
-        val cacheKey = "$nextVid:${if (allowHevc) "hevc" else "h264"}"
+        val cacheKey = "$nextVid:${if (allowHevc) "hevc" else "h264"}:$quality"
         val existing = planCache[cacheKey]
         if (existing != null && existing.expiresAt > System.currentTimeMillis() + 30_000L) return
         prefetchScope.launch {
-            runCatching { resolvePlanOrNull(nextVid, allowHevc, cacheKey) }
+            runCatching { resolvePlanOrNull(nextVid, allowHevc, quality, cacheKey) }
         }
     }
 

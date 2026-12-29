@@ -32,6 +32,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.tvdrama.player.data.model.AspectMode
 import com.tvdrama.player.data.model.SourceType
+import com.tvdrama.player.data.model.VideoQuality
 import com.tvdrama.player.data.source.DramaRepository
 import com.tvdrama.player.ui.components.TvPillButton
 import com.tvdrama.player.ui.theme.TvColors
@@ -47,6 +48,7 @@ fun SettingsScreen(
 
     var speed by remember { mutableFloatStateOf(repository.prefs.playbackSpeed) }
     var aspectMode by remember { mutableStateOf(repository.prefs.aspectMode) }
+    var preferredQuality by remember { mutableStateOf(repository.prefs.preferredQuality) }
     var autoNext by remember { mutableStateOf(repository.prefs.autoNextEpisode) }
     var demoEnabled by remember { mutableStateOf(repository.prefs.demoSourceEnabled) }
     var hongguoEnabled by remember { mutableStateOf(repository.prefs.hongguoSourceEnabled) }
@@ -92,6 +94,20 @@ fun SettingsScreen(
                         onClick = {
                             speed = s
                             repository.prefs.playbackSpeed = s
+                        }
+                    )
+                }
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("默认清晰度：", color = TvColors.TextSecondary, fontSize = 15.sp)
+                VideoQuality.entries.forEach { q ->
+                    TvPillButton(
+                        label = q.label,
+                        selected = preferredQuality == q,
+                        onClick = {
+                            preferredQuality = q
+                            repository.prefs.preferredQuality = q
                         }
                     )
                 }
